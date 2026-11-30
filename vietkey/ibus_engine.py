@@ -1,0 +1,232 @@
+"""IBus adapter. The Vietnamese composition rules live in composer.py."""
+
+from __future__ import annotations
+
+import sys
+import re
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import gi
+
+gi.require_version("IBus", "1.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, IBus
+
+from vietkey.composer import TelexComposer
+from vietkey.settings import load_settings, save_settings
+
+
+ENGINE_NAME = "goviet-telex"
+COMPONENT_NAME = "vn.goviet.InputMethod"
+DEBUG_LOG = Path.home() / ".cache" / "goviet" / "engine-debug.log"
+TERMINAL_CLIENTS = {
+    "alacritty",
+    "foot",
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "ghostty",
+    "kgx",
+    "kitty",
+    "konsole",
+    "ptyxis",
+    "rxvt",
+    "terminator",
+    "tilix",
+    "urxvt",
+    "wezterm",
+    "xfce4-terminal",
+    "xterm",
+}
+
+
+def _debug(message: str) -> None:
+    """Record engine flow without recording typed text or key values."""
+    if message.startswith(("key-event-", "keyval-decoded", "key-skipped", "text-event")):
+        if os.environ.get("GOVIET_DEBUG_KEYS") != "1":
+            return
+    DEBUG_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with DEBUG_LOG.open("a", encoding="utf-8") as log:
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        log.write(f"{stamp} {message}\n")
+
+
+class GoVietEngine(IBus.Engine):
+    def __init__(self, **kwargs: object) -> None:
+        kwargs.setdefault("has_focus_id", True)
+        super().__init__(**kwargs)
+        self.composer = TelexComposer()
+        self.settings = load_settings()
+        self._input_purpose = IBus.InputPurpose.FREE_FORM
+        self._client = ""
+        self._terminal_input = False
+        self._has_surrounding_text = False
+        self._live_preview = ""
+        self._key_event_count = 0
+        _debug("engine-created")
+
+    def _update_terminal_mode(self) -> None:
+        client_parts = self._client.lower().split(":")
+        app_name = client_parts[1] if len(client_parts) > 1 else client_parts[0]
+        app_name = re.sub(r"\.desktop$", "", app_name.rsplit("/", 1)[-1])
+        is_terminal_app = app_name in TERMINAL_CLIENTS
+        terminal_input = self._input_purpose == IBus.InputPurpose.TERMINAL or is_terminal_app
+        if terminal_input != self._terminal_input:
+            self._terminal_input = terminal_input
+            if terminal_input:
+                self.composer.clear()
+                self._live_preview = ""
+                self.update_preedit_text(IBus.Text.new_from_string(""), 0, False)
+        _debug(f"terminal-detection app={app_name or 'unknown'} terminal={terminal_input}")
+
+    def do_focus_in_id(self, object_path: str, client: str) -> None:
+        self._client = client
+        self.settings = load_settings()
+        self._update_terminal_mode()
+
+    def do_set_content_type(self, purpose: int, hints: int) -> None:
+        self._input_purpose = purpose
+        self.settings = load_settings()
+        self._update_terminal_mode()
+
+    def do_set_capabilities(self, capabilities: int) -> None:
+        has_surrounding_text = bool(
+            capabilities & IBus.Capabilite.SURROUNDING_TEXT
+        )
+        if has_surrounding_text != self._has_surrounding_text:
+            # A client changing its capabilities mid-word must not leave a
+            # stale composer buffer that gets inserted a second time.
+            self._commit_buffer()
+            self._has_surrounding_text = has_surrounding_text
+        _debug(f"capabilities={capabilities}")
+
+    def _preview(self) -> str:
+        return self.composer.preview if self.settings.get("enabled", True) else self.composer.raw
+
+    def _render(self) -> None:
+        preview = self._preview()
+        text = IBus.Text.new_from_string(preview)
+        self.update_preedit_text(text, len(preview), bool(self.composer.raw))
+
+    def _commit_buffer(self) -> None:
+        if self.composer.raw and not self._live_preview:
+            self.commit_text(IBus.Text.new_from_string(self._preview()))
+        self.composer.clear()
+        self._live_preview = ""
+        self.update_preedit_text(IBus.Text.new_from_string(""), 0, False)
+
+    def _replace_live_text(self) -> None:
+        """Apply only the changed suffix of the live composition."""
+        preview = self._preview()
+        common = 0
+        limit = min(len(self._live_preview), len(preview))
+        while common < limit and self._live_preview[common] == preview[common]:
+            common += 1
+        remove_length = len(self._live_preview) - common
+        if remove_length:
+            self.delete_surrounding_text(-remove_length, remove_length)
+        replacement = preview[common:]
+        if replacement:
+            self.commit_text(IBus.Text.new_from_string(replacement))
+        self._live_preview = preview
+        self.update_preedit_text(IBus.Text.new_from_string(""), 0, False)
+
+    def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
+        if state & IBus.ModifierType.RELEASE_MASK:
+            return False
+        if self._terminal_input:
+            return False
+        self._key_event_count += 1
+        _debug(f"key-event-count={self._key_event_count}")
+
+        if (
+            (state & IBus.ModifierType.CONTROL_MASK)
+            and (state & IBus.ModifierType.ALT_MASK)
+            and keyval in (Gdk.KEY_v, Gdk.KEY_V)
+        ):
+            _debug("toggle-shortcut")
+            self._commit_buffer()
+            self.settings["enabled"] = not self.settings.get("enabled", True)
+            save_settings(self.settings)
+            return True
+        if state & (
+            Gdk.ModifierType.CONTROL_MASK
+            | Gdk.ModifierType.ALT_MASK
+            | Gdk.ModifierType.SUPER_MASK
+        ):
+            _debug("key-skipped modifier")
+            return False
+        _debug("key-event-unmodified")
+
+        if keyval == Gdk.KEY_BackSpace:
+            if self.composer.raw:
+                self.composer.backspace()
+                if self._has_surrounding_text:
+                    self._replace_live_text()
+                else:
+                    self._render()
+                return True
+            return False
+        if keyval == Gdk.KEY_Escape:
+            if self.composer.raw:
+                if self._live_preview:
+                    self.delete_surrounding_text(-len(self._live_preview), len(self._live_preview))
+                    self._live_preview = ""
+                self.composer.clear()
+                self._render()
+                return True
+            return False
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Tab, Gdk.KEY_space):
+            self._commit_buffer()
+            return False
+
+        try:
+            codepoint = Gdk.keyval_to_unicode(keyval)
+        except Exception as error:
+            _debug(f"keyval-decode-error={type(error).__name__}")
+            raise
+        _debug(f"keyval-decoded has-unicode={bool(codepoint)}")
+        if not codepoint:
+            _debug("key-skipped no-unicode")
+            self._commit_buffer()
+            return False
+        char = chr(codepoint)
+        if not char.isprintable() or char.isspace() or not char.isalpha():
+            _debug("key-skipped non-letter")
+            self._commit_buffer()
+            return False
+
+        self.composer.insert(char)
+        if self._has_surrounding_text:
+            _debug("text-event handled as-live-replacement")
+            self._replace_live_text()
+        else:
+            _debug("text-event handled as-preedit")
+            self._render()
+        return True
+
+    def do_focus_out(self) -> None:
+        self._commit_buffer()
+
+    def do_reset(self) -> None:
+        self.composer.clear()
+        self._live_preview = ""
+        self._render()
+
+
+def main() -> None:
+    IBus.init()
+    bus = IBus.Bus.new()
+    factory = IBus.Factory.new(bus.get_connection())
+    factory.add_engine(ENGINE_NAME, GoVietEngine.__gtype__)
+    bus.request_name(COMPONENT_NAME, 0)
+    IBus.main()
+
+
+if __name__ == "__main__":
+    main()

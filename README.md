@@ -1,0 +1,78 @@
+# Gõ Việt
+
+Gõ Việt is an early Vietnamese Telex input method for Ubuntu GNOME. It uses an
+IBus engine and includes a small GTK4 settings window. It does not use Fcitx.
+
+## Features
+
+- Telex composition, including flexible tone and shape-key placement.
+- `Ctrl + Alt + V` toggles Vietnamese input on and off. `Ctrl + Shift + V` is
+  left available for paste.
+- Terminal fields identified by IBus are kept in English.
+- The engine updates text directly in clients that support IBus surrounding-text
+  deletion. Other clients use IBus preedit composition.
+
+Examples: `laji` → `lại`, `khonog` → `không`, `luoiwf` → `lười`,
+`dduocwj` → `được`. Repeating a tone key cancels that tone, e.g. `coss` → `cos`.
+
+## Requirements
+
+- Ubuntu GNOME with IBus
+- Python 3, PyGObject, GTK 4, and IBus introspection bindings
+
+Install the Ubuntu dependencies:
+
+```sh
+sudo apt update
+sudo apt install ibus python3-gi gir1.2-gtk-4.0 gir1.2-ibus-1.0
+```
+
+## Install
+
+Download and extract the source archive, open a terminal in the extracted
+directory, and run:
+
+```sh
+./install.sh
+```
+
+The installer places Gõ Việt in the current user's data directory and adds a
+user-level IBus component. It does not change the desktop's input framework.
+Log out and back in so IBus loads the component path. Then open **Settings →
+Keyboard → Input Sources**, add **Vietnamese → Gõ Việt (Telex)**, and select it
+with the GNOME input-source menu or `Super + Space`.
+
+Open the settings window from the app grid or run `goviet`.
+
+## Uninstall
+
+The current-user installer can be removed with:
+
+```sh
+rm -rf "$HOME/.local/share/goviet"
+rm -f "$HOME/.local/share/ibus/component/goviet.xml"
+rm -f "$HOME/.local/share/applications/vn.goviet.InputMethod.desktop"
+rm -f "$HOME/.local/bin/goviet"
+rm -f "$HOME/.config/environment.d/10-goviet-ibus.conf"
+```
+
+After uninstalling, log out and back in. If you use custom XDG data or config
+directories, remove the corresponding files from those locations instead.
+
+## Development
+
+Run the settings window from the checkout with:
+
+```sh
+/usr/bin/python3 -m vietkey.app
+```
+
+Main files:
+
+- `vietkey/composer.py` — Telex composition rules
+- `vietkey/ibus_engine.py` — IBus and GNOME integration
+- `vietkey/settings.py` — saved user preferences
+- `vietkey/app.py` — GTK4 settings window
+
+This is an early MVP. VNI and Debian package/PPA distribution are not included
+yet. Behavior may vary in applications with limited IBus support.
