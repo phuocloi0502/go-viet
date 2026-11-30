@@ -14,7 +14,7 @@ IBus engine and includes a small GTK4 settings window. It does not use Fcitx.
 
 Examples: `laji` → `lại`, `khonog` → `không`, `luoiwf` → `lười`,
 `dduocwj` → `được`. Repeating a tone or delayed shape key cancels it, e.g.
-`coss` → `cos`, `readmee` → `readme`.
+`coss` → `cos`. Ordinary text such as `readme` stays `readme`.
 
 ## Requirements
 
@@ -38,9 +38,9 @@ current-user installer, and removes the temporary files:
 set -eu
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
-curl -fL https://github.com/phuocloi0502/go-viet/releases/download/v0.1.1/go-viet-0.1.1.tar.gz -o "$tmp_dir/go-viet.tar.gz"
+curl -fL https://github.com/phuocloi0502/go-viet/releases/latest/download/go-viet.tar.gz -o "$tmp_dir/go-viet.tar.gz"
 tar -xzf "$tmp_dir/go-viet.tar.gz" -C "$tmp_dir"
-"$tmp_dir/go-viet-0.1.1/install.sh"
+"$tmp_dir/go-viet/install.sh"
 ```
 
 The installer places Gõ Việt in the current user's data directory and adds a

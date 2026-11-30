@@ -137,7 +137,12 @@ def _apply_trailing_shape_key(text: str) -> str:
         (index for index in range(trigger_index - 1, -1, -1) if base[index].lower() == key),
         None,
     )
-    if target is None:
+    # Delayed shape keys are useful when the repeated vowel is close to its
+    # target (``ana`` -> ``ân``, ``toio`` -> ``tôi``). Searching across a long
+    # stretch of letters makes ordinary text such as ``readme`` turn into
+    # ``rêadm``. Keep distant matches literal; adjacent Telex pairs are still
+    # handled by _apply_shape_pairs above.
+    if target is None or trigger_index - target > 2:
         return text
     return base[:target] + _case_like(base[target], marked) + base[target + 1 :]
 
