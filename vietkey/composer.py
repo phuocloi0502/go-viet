@@ -190,10 +190,35 @@ def _apply_tone(text: str, tone: str) -> str:
     return text[:target] + toned + text[target + 1 :]
 
 
-def compose(raw: str, enabled: bool = True) -> str:
+def compose(
+    raw: str,
+    enabled: bool = True,
+    *,
+    _allow_trailing_shape: bool = True,
+    _check_shape_escape: bool = True,
+) -> str:
     """Return a Telex-rendered preview for the current uncommitted word."""
     if not enabled or not raw:
         return raw
+
+    # If a delayed a/e/o was interpreted as a shape key, typing that key once
+    # more restores the literal word: ``readmee`` -> ``readme``.
+    if (
+        _check_shape_escape
+        and len(raw) >= 3
+        and raw[-1].lower() in "aeo"
+        and raw[-2].lower() == raw[-1].lower()
+    ):
+        key = raw[-1].lower()
+        prefix = raw[:-2]
+        previous = prefix.lower().rfind(key)
+        if previous >= 0 and previous < len(prefix) - 1:
+            return compose(
+                raw[:-1],
+                enabled,
+                _allow_trailing_shape=False,
+                _check_shape_escape=False,
+            )
 
     tone = None
     body_chars: list[str] = []
@@ -240,7 +265,8 @@ def compose(raw: str, enabled: bool = True) -> str:
 
     rendered = _apply_shape_pairs(body)
     rendered = _apply_trailing_w(rendered)
-    rendered = _apply_trailing_shape_key(rendered)
+    if _allow_trailing_shape:
+        rendered = _apply_trailing_shape_key(rendered)
     if remove_marks:
         rendered = "".join(
             char

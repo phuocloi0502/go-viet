@@ -13,7 +13,8 @@ IBus engine and includes a small GTK4 settings window. It does not use Fcitx.
   deletion. Other clients use IBus preedit composition.
 
 Examples: `laji` → `lại`, `khonog` → `không`, `luoiwf` → `lười`,
-`dduocwj` → `được`. Repeating a tone key cancels that tone, e.g. `coss` → `cos`.
+`dduocwj` → `được`. Repeating a tone or delayed shape key cancels it, e.g.
+`coss` → `cos`, `readmee` → `readme`.
 
 ## Requirements
 
@@ -27,13 +28,19 @@ sudo apt update
 sudo apt install ibus python3-gi gir1.2-gtk-4.0 gir1.2-ibus-1.0
 ```
 
-## Install
+## Install without cloning
 
-Download and extract the source archive, open a terminal in the extracted
-directory, and run:
+Install the Ubuntu dependencies above, then paste this block into Terminal.
+It downloads the latest source release to a temporary directory, runs the
+current-user installer, and removes the temporary files:
 
 ```sh
-./install.sh
+set -eu
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+curl -fL https://github.com/phuocloi0502/go-viet/releases/download/v0.1.1/go-viet-0.1.1.tar.gz -o "$tmp_dir/go-viet.tar.gz"
+tar -xzf "$tmp_dir/go-viet.tar.gz" -C "$tmp_dir"
+"$tmp_dir/go-viet-0.1.1/install.sh"
 ```
 
 The installer places Gõ Việt in the current user's data directory and adds a
@@ -43,6 +50,9 @@ Keyboard → Input Sources**, add **Vietnamese → Gõ Việt (Telex)**, and sel
 with the GNOME input-source menu or `Super + Space`.
 
 Open the settings window from the app grid or run `goviet`.
+
+If you cloned or downloaded the source archive manually, run `./install.sh`
+from its top-level directory instead.
 
 ## Uninstall
 
