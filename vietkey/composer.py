@@ -7,16 +7,9 @@ import unicodedata
 
 _SHAPE_PAIRS = {
     "aa": "â",
-    "aw": "ă",
     "ee": "ê",
     "oo": "ô",
-    "ow": "ơ",
-    "uw": "ư",
     "dd": "đ",
-}
-_SHAPE_TRIPLES = {
-    "uow": "ươ",
-    "uaw": "ưa",
 }
 _TONE_KEYS = {"s": "acute", "f": "grave", "r": "hook", "x": "tilde", "j": "dot"}
 _TONE_MARKS = {
@@ -27,6 +20,21 @@ _TONE_MARKS = {
     "dot": "\u0323",
 }
 _VOWELS = set("aeiouyăâêôơư")
+_ONSETS = {
+    "", "b", "c", "ch", "d", "đ", "g", "gh", "gi", "h", "k", "kh",
+    "l", "m", "n", "ng", "ngh", "nh", "p", "ph", "q", "qu", "r", "s",
+    "t", "th", "tr", "v", "x",
+}
+_CODAS = {"", "c", "ch", "m", "n", "ng", "nh", "p", "t"}
+# Root spellings of Vietnamese vowel nuclei. Shape variants (â/ă, ê, ô/ơ, ư)
+# share their unmarked root here; this validates syllable structure, not words.
+_VOWEL_NUCLEI = {
+    "a", "e", "i", "o", "u", "y",
+    "ai", "ao", "au", "ay", "eo", "eu", "ia", "ie", "iu", "oa", "oe",
+    "oi", "ua", "ue", "ui", "uo", "uu", "uy", "ye",
+    "ieu", "oai", "oay", "oeo", "uay", "uoi", "uou", "uya", "uye",
+    "uyu", "yeu",
+}
 
 
 def _case_like(source: str, replacement: str) -> str:
@@ -41,13 +49,16 @@ def _apply_shape_pairs(text: str) -> str:
     output: list[str] = []
     index = 0
     while index < len(text):
-        triple = text[index : index + 3]
-        initial_qu_glide = index == 1 and text[:2].lower() == "qu"
-        replacement = None if initial_qu_glide else _SHAPE_TRIPLES.get(triple.lower())
-        if replacement is not None:
-            output.append(_case_like(triple, replacement))
-            index += 3
-            continue
+        if text[index].lower() in "aeod":
+            run_end = index + 1
+            while run_end < len(text) and text[run_end].lower() == text[index].lower():
+                run_end += 1
+            if run_end - index >= 3:
+                # UniKey uses the third identical shape key to undo the shape
+                # and keep the remaining keys literal: aaa -> aa, ddd -> dd.
+                output.append(text[index : run_end - 1])
+                index = run_end
+                continue
 
         pair = text[index : index + 2]
         replacement = _SHAPE_PAIRS.get(pair.lower())
@@ -61,54 +72,71 @@ def _apply_shape_pairs(text: str) -> str:
 
 
 def _apply_trailing_w(text: str) -> str:
-    """Apply a final Telex w to the last vowel nucleus in the word.
-
-    UniKey-style typing allows the shape key to follow the whole syllable,
-    including its final consonant: ``anw`` -> ``ăn`` and ``duongw`` ->
-    ``dương``. The ordinary adjacent forms (``aw``, ``ow``, ``uw``, ``uow``
-    and ``uaw``) are handled by the pair/triple pass instead.
-    """
-    lowered_text = text.lower()
-    if not lowered_text.endswith("w"):
-        return text
-
-    suffix_start = len(text)
-    while suffix_start > 0 and text[suffix_start - 1].lower() == "w":
-        suffix_start -= 1
-    base = text[:suffix_start]
-    vowel_end = len(base)
-    while vowel_end > 0 and base[vowel_end - 1].lower() not in _VOWELS:
-        vowel_end -= 1
-    vowel_start = vowel_end
-    while vowel_start > 0 and base[vowel_start - 1].lower() in _VOWELS:
-        vowel_start -= 1
-    if base.lower().startswith("qu") and vowel_start == 1 and vowel_end > 2:
-        # The u in initial qu is a glide; w marks the following vowel.
-        vowel_start += 1
-    if vowel_start == vowel_end:
-        return text
-
-    nucleus = base[vowel_start:vowel_end]
-    lowered = nucleus.lower()
+    """Apply each Telex w to its vowel, including split forms such as uwow."""
+    chars = list(text)
     replacements = {
-        "uoi": "ươi",
-        "uo": "ươ",
-        "ua": "ưa",
-        "a": "ă",
-        "o": "ơ",
-        "u": "ư",
+        "uoi": "ươi", "uo": "ươ", "uô": "ươ", "ua": "ưa", "uu": "ưu",
+        "a": "ă", "â": "ă", "o": "ơ", "ô": "ơ", "u": "ư",
     }
-    replacement = replacements.get(lowered)
-    if replacement is None:
-        # In a longer nucleus, w modifies its final eligible vowel.
-        target = nucleus[-1].lower()
-        replacement = {"a": "ă", "o": "ơ", "u": "ư"}.get(target)
-        if replacement is None:
-            return text
-        source = nucleus[-1:]
-        return base[: vowel_end - 1] + _case_like(source, replacement) + base[vowel_end:]
+    index = 0
+    while index < len(chars):
+        if chars[index].lower() != "w":
+            index += 1
+            continue
 
-    return base[:vowel_start] + _case_like(nucleus, replacement) + base[vowel_end:]
+        marker_index = index
+        run_end = index + 1
+        while run_end < len(chars) and chars[run_end].lower() == "w":
+            run_end += 1
+        if run_end - index > 1:
+            # Repeating w cancels the shape and leaves later copies literal.
+            if index > 0 and chars[index - 1].lower() in {"â", "ă"}:
+                chars[index - 1] = _case_like(chars[index - 1], "a")
+            elif index > 0 and chars[index - 1].lower() in {"ô", "ơ"}:
+                chars[index - 1] = _case_like(chars[index - 1], "o")
+            elif index > 0 and chars[index - 1].lower() == "ư":
+                chars[index - 1] = _case_like(chars[index - 1], "u")
+            del chars[index]
+            index += run_end - index - 1
+            continue
+
+        vowel_end = index
+        while vowel_end > 0 and chars[vowel_end - 1].lower() not in _VOWELS:
+            vowel_end -= 1
+        vowel_start = vowel_end
+        while vowel_start > 0 and chars[vowel_start - 1].lower() in _VOWELS:
+            vowel_start -= 1
+        if vowel_start == vowel_end:
+            index += 1
+            continue
+        if "".join(chars[:2]).lower() == "qu" and vowel_start == 1 and vowel_end > 2:
+            vowel_start += 1
+
+        nucleus = "".join(chars[vowel_start:vowel_end])
+        replacement = replacements.get(nucleus.lower())
+        if replacement is not None:
+            shaped = list(_case_like(nucleus, replacement))
+            chars[vowel_start:vowel_end] = shaped
+            del chars[marker_index]
+            index = marker_index
+            continue
+
+        target = next(
+            (pos for pos in range(vowel_end - 1, vowel_start - 1, -1)
+             if chars[pos].lower() in {"a", "â", "o", "ô", "u"}),
+            None,
+        )
+        if target is None:
+            index += 1
+            continue
+        marked = {"a": "ă", "â": "ă", "o": "ơ", "ô": "ơ", "u": "ư"}[
+            chars[target].lower()
+        ]
+        chars[target] = _case_like(chars[target], marked)
+        del chars[marker_index]
+        index = marker_index
+
+    return "".join(chars)
 
 
 def _apply_trailing_shape_key(text: str) -> str:
@@ -150,6 +178,59 @@ def _apply_trailing_shape_key(text: str) -> str:
 def _plain_vowel(char: str) -> str:
     decomposed = unicodedata.normalize("NFD", char.lower())
     return decomposed[0] if decomposed else char.lower()
+
+
+def _root_text(text: str) -> str:
+    """Remove Vietnamese shape and tone marks for syllable validation."""
+    output: list[str] = []
+    for char in text.lower():
+        if char == "đ":
+            output.append("d")
+            continue
+        decomposed = unicodedata.normalize("NFD", char)
+        if not decomposed:
+            continue
+        root = decomposed[0]
+        if root.isalpha() and root.isascii():
+            output.append(root)
+    return "".join(output)
+
+
+def _is_valid_syllable(text: str, tone: str | None = None) -> bool:
+    """Check Vietnamese onset + vowel nucleus + coda, without a word list."""
+    root = _root_text(text)
+    if not root or not root.isascii() or not root.isalpha():
+        return False
+    for onset in _ONSETS:
+        if not root.startswith(onset):
+            continue
+        remainder = root[len(onset) :]
+        if onset and not remainder:
+            # Keep doubled d visible as đ while the syllable is still being
+            # entered; the vowel may arrive on the next key event.
+            return True
+        for coda in _CODAS:
+            nucleus = remainder[: len(remainder) - len(coda)] if coda else remainder
+            if coda and not remainder.endswith(coda):
+                continue
+            if nucleus in _VOWEL_NUCLEI:
+                if tone in {"grave", "hook", "tilde"} and coda in {"c", "ch", "p", "t"}:
+                    return False
+                return True
+    return False
+
+
+def _has_shape_escape(text: str) -> bool:
+    index = 0
+    while index < len(text):
+        char = text[index].lower()
+        end = index + 1
+        while end < len(text) and text[end].lower() == char:
+            end += 1
+        if char in "aeod" and end - index >= 3:
+            return True
+        index = end
+    return False
 
 
 def _syllable_vowel_indices(text: str) -> list[int]:
@@ -228,34 +309,44 @@ def compose(
     tone = None
     body_chars: list[str] = []
     has_vowel = False
-    remove_marks = raw[-1].lower() == "z" and any(
-        char.lower() in _VOWELS for char in raw[:-1]
-    )
-    source = raw[:-1] if remove_marks else raw
-    last_tone_key_index: int | None = None
-    for index, char in enumerate(source):
+    escaped_marker = False
+    source = raw
+    index = 0
+    while index < len(source):
+        char = source[index]
         if char.lower() in _VOWELS:
             has_vowel = True
         elif has_vowel and char.lower() in _TONE_KEYS:
-            key = char.lower()
-            if (
-                last_tone_key_index == index - 1
-                and source[index - 1].lower() == key
-            ):
-                # Repeating the active tone key cancels its mark and leaves
-                # one literal copy of that key, matching Telex escape input:
-                # ``ass`` -> ``as`` and ``guitarr`` -> ``guitar``.
+            run_end = index + 1
+            while run_end < len(source) and source[run_end].lower() == char.lower():
+                run_end += 1
+            if run_end - index > 1:
+                # The first key set the tone, the second cancels it; further
+                # copies remain literal: cosss -> coss.
                 tone = None
-                last_tone_key_index = None
-                body_chars.append(char)
+                body_chars.extend(source[index + 1 : run_end])
+                escaped_marker = True
+                index = run_end
                 continue
             tone = _TONE_KEYS[char.lower()]
-            last_tone_key_index = index
+            index += 1
             continue
-        last_tone_key_index = None
+        elif has_vowel and char.lower() == "z":
+            # Telex z removes the active tone only. If there is no tone to
+            # remove, keep the key literal; shape marks such as â and ơ stay.
+            if tone is not None:
+                tone = None
+            else:
+                body_chars.append(char)
+                escaped_marker = True
+            index += 1
+            continue
         body_chars.append(char)
+        index += 1
 
     body = "".join(body_chars)
+    shape_escape = _has_shape_escape(body)
+    repeated_w_escape = "ww" in body.lower()
 
     # End-of-word mark mode accepts a delayed second d alongside other marks,
     # e.g. ``duongwwfd``. A plain word such as ``did`` stays literal.
@@ -269,18 +360,20 @@ def compose(
         body = body[0] + body[-1] + body[1:-1]
 
     rendered = _apply_shape_pairs(body)
-    rendered = _apply_trailing_w(rendered)
-    if _allow_trailing_shape:
+    if not shape_escape:
+        rendered = _apply_trailing_w(rendered)
+    if _allow_trailing_shape and not shape_escape:
         rendered = _apply_trailing_shape_key(rendered)
-    if remove_marks:
-        rendered = "".join(
-            char
-            for char in unicodedata.normalize("NFD", rendered)
-            if unicodedata.category(char) != "Mn"
-        )
-        return unicodedata.normalize("NFC", rendered)
     if tone:
         rendered = _apply_tone(rendered, tone)
+    needs_validation = tone is not None or (
+        rendered != raw and not (escaped_marker or shape_escape or repeated_w_escape)
+    )
+    if needs_validation and not _is_valid_syllable(rendered, tone):
+        # UniKey's auto-restore is based on Vietnamese syllable structure, not
+        # an English dictionary. Restore the user's exact keystrokes when a
+        # proposed Telex conversion cannot form a Vietnamese syllable.
+        return raw
     return rendered
 
 

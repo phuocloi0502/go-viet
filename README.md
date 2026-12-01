@@ -6,6 +6,8 @@ IBus engine and includes a small GTK4 settings window. It does not use Fcitx.
 ## Features
 
 - Telex composition, including flexible tone and shape-key placement.
+- Syllable-structure checks restore invalid conversions without consulting an
+  English word list.
 - `Ctrl + Alt + V` toggles Vietnamese input on and off. `Ctrl + Shift + V` is
   left available for paste.
 - Terminal fields identified by IBus are kept in English.
@@ -13,8 +15,9 @@ IBus engine and includes a small GTK4 settings window. It does not use Fcitx.
   deletion. Other clients use IBus preedit composition.
 
 Examples: `laji` → `lại`, `khonog` → `không`, `luoiwf` → `lười`,
-`dduocwj` → `được`. Repeating a tone or delayed shape key cancels it, e.g.
-`coss` → `cos`. Ordinary text such as `readme` stays `readme`.
+`dduocwj` → `được`. Repeating a tone or shape key cancels it, e.g. `coss` →
+`cos`, `aaa` → `aa`. Ordinary text such as `internet` and `readme` stays
+literal.
 
 ## Requirements
 
