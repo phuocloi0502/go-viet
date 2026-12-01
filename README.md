@@ -57,6 +57,32 @@ Open the settings window from the app grid or run `goviet`.
 If you cloned or downloaded the source archive manually, run `./install.sh`
 from its top-level directory instead.
 
+## Check the installed version
+
+The settings window shows the version at the bottom. To print the installed
+IBus component version in Terminal, run:
+
+```sh
+grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' "$HOME/.local/share/ibus/component/goviet.xml"
+```
+
+## Update an existing installation
+
+To update Gõ Việt on this computer or another computer, run the same
+**Install without cloning** command again. It downloads the latest published
+GitHub release and replaces the current user's installed application files.
+Your Gõ Việt settings are kept. After installation, restart IBus:
+
+```sh
+ibus restart
+```
+
+If the input method does not appear after restarting IBus, log out and back in,
+then select **Gõ Việt (Telex)** again under **Settings → Keyboard → Input
+Sources**. The update command installs the latest *published* release; changes
+that exist only in the source checkout are not available to other computers
+until a new GitHub release is published.
+
 ## Uninstall
 
 The current-user installer can be removed with:

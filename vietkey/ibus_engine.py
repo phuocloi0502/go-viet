@@ -165,7 +165,7 @@ class GoVietEngine(IBus.Engine):
 
         if keyval == Gdk.KEY_BackSpace:
             if self.composer.raw:
-                self.composer.backspace()
+                self.composer.backspace(enabled=self.settings.get("enabled", True))
                 if self._has_surrounding_text:
                     self._replace_live_text()
                 else:

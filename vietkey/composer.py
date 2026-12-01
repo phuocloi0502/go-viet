@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
+from itertools import combinations
 
 
 _SHAPE_PAIRS = {
@@ -74,9 +75,16 @@ def _apply_shape_pairs(text: str) -> str:
 def _apply_trailing_w(text: str) -> str:
     """Apply each Telex w to its vowel, including split forms such as uwow."""
     chars = list(text)
+    w_changes: list[tuple[int, str, str]] = []
     replacements = {
         "uoi": "ươi", "uo": "ươ", "uô": "ươ", "ua": "ưa", "uu": "ưu",
+        "ưo": "ươ",
         "a": "ă", "â": "ă", "o": "ơ", "ô": "ơ", "u": "ư",
+    }
+    undo_replacements = {
+        "uoi": "uoi", "uo": "uo", "uô": "uo", "ua": "ua", "uu": "uu",
+        "ưo": "uo",
+        "a": "a", "â": "a", "o": "o", "ô": "o", "u": "u",
     }
     index = 0
     while index < len(chars):
@@ -88,8 +96,38 @@ def _apply_trailing_w(text: str) -> str:
         run_end = index + 1
         while run_end < len(chars) and chars[run_end].lower() == "w":
             run_end += 1
-        if run_end - index > 1:
-            # Repeating w cancels the shape and leaves later copies literal.
+
+        vowel_end = index
+        while vowel_end > 0 and chars[vowel_end - 1].lower() not in _VOWELS:
+            vowel_end -= 1
+        vowel_start = vowel_end
+        while vowel_start > 0 and chars[vowel_start - 1].lower() in _VOWELS:
+            vowel_start -= 1
+        active_changes = [
+            change for change in w_changes
+            if vowel_start <= change[0] < vowel_end
+        ]
+        if vowel_start == vowel_end:
+            index += 1
+            continue
+        if "".join(chars[:2]).lower() == "qu" and vowel_start == 1 and vowel_end > 2:
+            vowel_start += 1
+
+        nucleus = "".join(chars[vowel_start:vowel_end])
+        replacement = replacements.get(nucleus.lower())
+        if active_changes and replacement is None:
+            # UniKey treats a later w in the same syllable as undoing prior
+            # w-shapes, even when a coda separates the two keys. Keep the new
+            # w key(s) literal after restoring the unshaped vowel sequence.
+            for start, shaped, unshaped in reversed(active_changes):
+                chars[start : start + len(shaped)] = list(unshaped)
+                w_changes.remove((start, shaped, unshaped))
+            index = run_end
+            continue
+
+        if run_end - index > 1 and not active_changes:
+            # Repeating w cancels a shape typed by another Telex key and leaves
+            # one copy literal (e.g. aaww -> aw).
             if index > 0 and chars[index - 1].lower() in {"â", "ă"}:
                 chars[index - 1] = _case_like(chars[index - 1], "a")
             elif index > 0 and chars[index - 1].lower() in {"ô", "ơ"}:
@@ -100,22 +138,16 @@ def _apply_trailing_w(text: str) -> str:
             index += run_end - index - 1
             continue
 
-        vowel_end = index
-        while vowel_end > 0 and chars[vowel_end - 1].lower() not in _VOWELS:
-            vowel_end -= 1
-        vowel_start = vowel_end
-        while vowel_start > 0 and chars[vowel_start - 1].lower() in _VOWELS:
-            vowel_start -= 1
-        if vowel_start == vowel_end:
-            index += 1
-            continue
-        if "".join(chars[:2]).lower() == "qu" and vowel_start == 1 and vowel_end > 2:
-            vowel_start += 1
-
-        nucleus = "".join(chars[vowel_start:vowel_end])
-        replacement = replacements.get(nucleus.lower())
         if replacement is not None:
             shaped = list(_case_like(nucleus, replacement))
+            unshaped = _case_like(nucleus, undo_replacements[nucleus.lower()])
+            if active_changes:
+                # A later w can extend a shape across a newly entered vowel,
+                # as in uwow -> ươ. Replace the earlier per-key undo records
+                # with one record for the full nucleus.
+                for change in active_changes:
+                    w_changes.remove(change)
+            w_changes.append((vowel_start, "".join(shaped), unshaped))
             chars[vowel_start:vowel_end] = shaped
             del chars[marker_index]
             index = marker_index
@@ -132,6 +164,12 @@ def _apply_trailing_w(text: str) -> str:
         marked = {"a": "ă", "â": "ă", "o": "ơ", "ô": "ơ", "u": "ư"}[
             chars[target].lower()
         ]
+        unmarked = {"a": "a", "â": "a", "o": "o", "ô": "o", "u": "u"}[
+            chars[target].lower()
+        ]
+        w_changes.append(
+            (target, _case_like(chars[target], marked), _case_like(chars[target], unmarked))
+        )
         chars[target] = _case_like(chars[target], marked)
         del chars[marker_index]
         index = marker_index
@@ -260,10 +298,13 @@ def _tone_target(text: str) -> int | None:
         return marked[-1] if len(marked) > 1 else marked[0]
 
     nucleus = "".join(_plain_vowel(text[i]) for i in vowels)
-    if nucleus in {"oa", "oe", "uy"}:
-        return vowels[1]
     if len(vowels) == 3:
         return vowels[1]
+    if nucleus in {"oa", "oe", "uy"}:
+        # UniKey's default placement uses the first vowel while the syllable
+        # is open, then moves the tone to the second vowel when a coda is
+        # added. The modern-style option always uses the second vowel.
+        return vowels[1] if vowels[-1] < len(text) - 1 else vowels[0]
     return vowels[0]
 
 
@@ -274,6 +315,17 @@ def _apply_tone(text: str, tone: str) -> str:
     char = text[target]
     toned = unicodedata.normalize("NFC", char + _TONE_MARKS[tone])
     return text[:target] + toned + text[target + 1 :]
+
+
+def _tone_can_apply_to_prefix(text: str, allow_trailing_shape: bool) -> bool:
+    """Only interpret a tone key while the buffered prefix is a VN syllable."""
+    shape_escape = _has_shape_escape(text)
+    rendered = _apply_shape_pairs(text)
+    if not shape_escape:
+        rendered = _apply_trailing_w(rendered)
+        if allow_trailing_shape:
+            rendered = _apply_trailing_shape_key(rendered)
+    return _is_valid_syllable(rendered)
 
 
 def compose(
@@ -317,6 +369,15 @@ def compose(
         if char.lower() in _VOWELS:
             has_vowel = True
         elif has_vowel and char.lower() in _TONE_KEYS:
+            current_body = "".join(body_chars)
+            if not _tone_can_apply_to_prefix(current_body, _allow_trailing_shape):
+                # A Telex tone key after a non-Vietnamese coda is ordinary
+                # text. For example, `verr` escapes the r tone key as a
+                # literal r, so the following s in `verrsion` stays literal.
+                body_chars.append(char)
+                escaped_marker = True
+                index += 1
+                continue
             run_end = index + 1
             while run_end < len(source) and source[run_end].lower() == char.lower():
                 run_end += 1
@@ -346,7 +407,9 @@ def compose(
 
     body = "".join(body_chars)
     shape_escape = _has_shape_escape(body)
-    repeated_w_escape = "ww" in body.lower()
+    # A second w can undo an earlier shape even when a coda was typed between
+    # the two keys, so look across the whole word rather than only for ``ww``.
+    repeated_w_escape = body.lower().count("w") > 1
 
     # End-of-word mark mode accepts a delayed second d alongside other marks,
     # e.g. ``duongwwfd``. A plain word such as ``did`` stays literal.
@@ -391,9 +454,36 @@ class TelexComposer:
         self.raw += char
         return self.preview
 
-    def backspace(self) -> str:
+    def backspace(self, enabled: bool = True) -> str:
+        preview = compose(self.raw, enabled=enabled)
+        if not preview:
+            self.raw = self.raw[:-1]
+            return compose(self.raw, enabled=enabled)
+
+        # UniKey deletes the last displayed character, not necessarily the
+        # last Telex key. A tone key can follow the character it marks, so
+        # deleting only the final raw key would remove the tone instead of
+        # the visible coda (e.g. `thaays`: `thấy` -> `thấ`). Find the smallest
+        # set of raw keys whose removal produces that displayed prefix.
+        target = preview[:-1]
+        raw_length = len(self.raw)
+        attempts = 0
+        for count in range(1, raw_length + 1):
+            for removed_indices in combinations(range(raw_length - 1, -1, -1), count):
+                removed = set(removed_indices)
+                candidate = "".join(
+                    char for index, char in enumerate(self.raw) if index not in removed
+                )
+                if compose(candidate, enabled=enabled) == target:
+                    self.raw = candidate
+                    return compose(self.raw, enabled=enabled)
+                attempts += 1
+                if attempts >= 25_000:
+                    self.raw = self.raw[:-1]
+                    return compose(self.raw, enabled=enabled)
+
         self.raw = self.raw[:-1]
-        return self.preview
+        return compose(self.raw, enabled=enabled)
 
     def clear(self) -> None:
         self.raw = ""
