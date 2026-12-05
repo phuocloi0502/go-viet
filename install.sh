@@ -19,6 +19,12 @@ if [[ ! -x "$PYTHON" ]]; then
 fi
 
 mkdir -p "$APP_DIR" "$IBUS_DIR" "$BIN_DIR" "$DATA_DIR/applications"
+mkdir -p "$CONFIG_DIR/goviet"
+chmod 700 "$CONFIG_DIR/goviet"
+if [[ ! -e "$CONFIG_DIR/goviet/.env" ]]; then
+  printf '# Configure securely with goviet-ai configure\nOPENAI_API_KEY=\n' > "$CONFIG_DIR/goviet/.env"
+  chmod 600 "$CONFIG_DIR/goviet/.env"
+fi
 rm -rf "$APP_DIR/vietkey"
 cp -R "$SOURCE_DIR/vietkey" "$APP_DIR/vietkey"
 
@@ -40,7 +46,7 @@ cat > "$IBUS_DIR/goviet.xml" <<EOF
   <name>vn.goviet.InputMethod</name>
   <description>Gõ Việt input method</description>
   <exec>$APP_DIR/run-engine</exec>
-  <version>0.2.0</version>
+  <version>0.3.10</version>
   <author>Gõ Việt</author>
   <license>MIT</license>
   <engines>
@@ -82,7 +88,14 @@ exec "$APP_DIR/run-app" "\$@"
 EOF
 chmod +x "$BIN_DIR/goviet"
 
+cat > "$BIN_DIR/goviet-ai" <<EOF
+#!/usr/bin/env bash
+PYTHONPATH="$APP_DIR" exec "$PYTHON" -m vietkey.ai_cli "\$@"
+EOF
+chmod +x "$BIN_DIR/goviet-ai"
+
 echo "Installed Gõ Việt for the current user."
 echo "Open it from the app grid. Select ‘Gõ Việt (Telex)’ in GNOME input sources when using IBus."
 echo "Log out and back in so IBus loads the current-user engine directory."
 echo "The installer did not change your active input framework."
+echo "Configure optional AI suggestions with: goviet-ai configure"

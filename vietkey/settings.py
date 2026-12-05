@@ -13,6 +13,7 @@ DEFAULTS: dict[str, Any] = {
     "enabled": True,
     "input_method": "telex",
     "suggestions_enabled": True,
+    "ai_learning_enabled": False,
 }
 
 

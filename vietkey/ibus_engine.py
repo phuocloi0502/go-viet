@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import re
 import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,6 +19,7 @@ gi.require_version("IBus", "1.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, IBus
 
+from vietkey.ai import load_api_key, refine_profile
 from vietkey.composer import TelexComposer
 from vietkey.learning import LearnedWords, match_case, normalize_word
 from vietkey.settings import load_settings, save_settings
@@ -25,6 +27,7 @@ from vietkey.settings import load_settings, save_settings
 
 ENGINE_NAME = "goviet-telex"
 COMPONENT_NAME = "vn.goviet.InputMethod"
+AI_BATCH_MIN_PAIRS = 20
 DEBUG_LOG = Path.home() / ".cache" / "goviet" / "engine-debug.log"
 TERMINAL_CLIENTS = {
     "alacritty",
@@ -67,7 +70,7 @@ class GoVietEngine(IBus.Engine):
         self._input_purpose = IBus.InputPurpose.FREE_FORM
         self._client = ""
         self._terminal_input = False
-        self._has_surrounding_text = False
+        self._use_live_replacement = False
         self._supports_preedit = True
         self._supports_lookup_table = False
         self._lookup_visible = False
@@ -75,7 +78,40 @@ class GoVietEngine(IBus.Engine):
         self._last_committed_word: str | None = None
         self._dismissed_suggestion_word: str | None = None
         self._key_event_count = 0
+        self._ai_sync_running = False
         _debug("engine-created")
+
+    def _maybe_schedule_ai_sync(self) -> None:
+        self.settings = load_settings()
+        if (
+            self.settings.get("ai_learning_enabled", False)
+            and load_api_key()
+            and not self._ai_sync_running
+            and self.learned_words.eligible_pending_count() >= AI_BATCH_MIN_PAIRS
+        ):
+            self._ai_sync_running = True
+            worker = threading.Thread(
+                target=self._sync_ai_profile, name="goviet-ai-learning", daemon=True
+            )
+            worker.start()
+
+    def _sync_ai_profile(self) -> None:
+        try:
+            while True:
+                batch = self.learned_words.take_pending_batch()
+                if not batch:
+                    break
+                try:
+                    added = refine_profile(batch)
+                    _debug(f"ai-profile-updated pairs={len(batch)} suggestions={added}")
+                except Exception as error:
+                    self.learned_words.restore_pending_batch(batch)
+                    _debug(f"ai-profile-sync-failed error={type(error).__name__}")
+                    break
+                if self.learned_words.eligible_pending_count() < AI_BATCH_MIN_PAIRS:
+                    break
+        finally:
+            self._ai_sync_running = False
 
     def _update_terminal_mode(self) -> None:
         client_parts = self._client.lower().split(":")
@@ -127,11 +163,14 @@ class GoVietEngine(IBus.Engine):
         )
         self._supports_preedit = bool(capabilities & IBus.Capabilite.PREEDIT_TEXT)
         self._supports_lookup_table = bool(capabilities & IBus.Capabilite.LOOKUP_TABLE)
-        if has_surrounding_text != self._has_surrounding_text:
+        # Prefer live replacement for clients with surrounding-text support.
+        # This keeps committed input free of Wayland's preedit underline.
+        use_live_replacement = has_surrounding_text
+        if use_live_replacement != self._use_live_replacement:
             # A client changing its capabilities mid-word must not leave a
             # stale composer buffer that gets inserted a second time.
             self._commit_buffer()
-            self._has_surrounding_text = has_surrounding_text
+            self._use_live_replacement = use_live_replacement
         self._render()
         _debug(f"capabilities={capabilities}")
 
@@ -141,7 +180,7 @@ class GoVietEngine(IBus.Engine):
     def _render(self) -> None:
         preview = self._preview()
         suggestion = self._current_suggestion()
-        if self._has_surrounding_text:
+        if self._use_live_replacement:
             preedit = f" {suggestion}" if suggestion and self._supports_preedit else ""
             cursor = 0
         else:
@@ -150,27 +189,37 @@ class GoVietEngine(IBus.Engine):
             if suggestion:
                 preedit += f" {suggestion}"
 
-        if preedit and (self._supports_preedit or not self._has_surrounding_text):
+        if preedit and (self._supports_preedit or not self._use_live_replacement):
             text = IBus.Text.new_from_string(preedit)
-            if suggestion:
+            if suggestion or (preview and not self._use_live_replacement):
                 attrs = IBus.AttrList.new()
-                start = len(preedit) - len(suggestion)
-                attrs.append(
-                    IBus.Attribute.new(
-                        IBus.AttrType.FOREGROUND,
-                        0x888888,
-                        start,
-                        len(preedit),
+                if preview and not self._use_live_replacement:
+                    attrs.append(
+                        IBus.Attribute.new(
+                            IBus.AttrType.UNDERLINE,
+                            IBus.AttrUnderline.NONE,
+                            0,
+                            len(preview),
+                        )
                     )
-                )
-                attrs.append(
-                    IBus.Attribute.new(
-                        IBus.AttrType.UNDERLINE,
-                        IBus.AttrUnderline.NONE,
-                        start,
-                        len(preedit),
+                if suggestion:
+                    start = len(preedit) - len(suggestion)
+                    attrs.append(
+                        IBus.Attribute.new(
+                            IBus.AttrType.FOREGROUND,
+                            0x888888,
+                            start,
+                            len(preedit),
+                        )
                     )
-                )
+                    attrs.append(
+                        IBus.Attribute.new(
+                            IBus.AttrType.UNDERLINE,
+                            IBus.AttrUnderline.NONE,
+                            start,
+                            len(preedit),
+                        )
+                    )
                 text.set_attributes(attrs)
             self.update_preedit_text(text, cursor, True)
         else:
@@ -216,7 +265,9 @@ class GoVietEngine(IBus.Engine):
         word = self._preview().strip()
         if not word or word == self._dismissed_suggestion_word:
             return None
-        suggestion = self.learned_words.suggest(word)
+        suggestion = self.learned_words.suggest(
+            word, ai_refined=self.settings.get("ai_learning_enabled", False)
+        )
         return match_case(word, suggestion) if suggestion else None
 
     def _learn_committed_word(self, word: str) -> None:
@@ -228,6 +279,7 @@ class GoVietEngine(IBus.Engine):
             return
         if self._last_committed_word:
             self.learned_words.record(self._last_committed_word, normalized)
+            self._maybe_schedule_ai_sync()
         self._last_committed_word = normalized
 
     def _accept_suggestion(self, suggestion: str) -> bool:
@@ -242,7 +294,8 @@ class GoVietEngine(IBus.Engine):
         self.commit_text(IBus.Text.new_from_string(accepted_text))
         self._learn_committed_word(word)
         if self._learning_allowed():
-            self.learned_words.record(word, suggestion)
+            self.learned_words.record(word, suggestion, accepted=True)
+            self._maybe_schedule_ai_sync()
         self._last_committed_word = normalize_word(suggestion)
         self.composer.clear()
         self._live_preview = ""
@@ -316,7 +369,7 @@ class GoVietEngine(IBus.Engine):
         if keyval == Gdk.KEY_BackSpace:
             if self.composer.raw:
                 self.composer.backspace(enabled=self.settings.get("enabled", True))
-                if self._has_surrounding_text:
+                if self._use_live_replacement:
                     self._replace_live_text()
                 else:
                     self._render()
@@ -330,7 +383,9 @@ class GoVietEngine(IBus.Engine):
                 return True
             if self.composer.raw:
                 if self._live_preview:
-                    self.delete_surrounding_text(-len(self._live_preview), len(self._live_preview))
+                    self.delete_surrounding_text(
+                        -len(self._live_preview), len(self._live_preview)
+                    )
                     self._live_preview = ""
                 self.composer.clear()
                 self._render()
@@ -361,7 +416,7 @@ class GoVietEngine(IBus.Engine):
 
         self.composer.insert(char)
         self._dismissed_suggestion_word = None
-        if self._has_surrounding_text:
+        if self._use_live_replacement:
             _debug("text-event handled as-live-replacement")
             self._replace_live_text()
         else:

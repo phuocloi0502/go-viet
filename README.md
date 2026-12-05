@@ -13,8 +13,9 @@ IBus engine and includes a small GTK4 settings window. It does not use Fcitx.
 - Terminal fields identified by IBus are kept in English.
 - The engine updates text directly in clients that support IBus surrounding-text
   deletion. Other clients use IBus preedit composition.
-- Optional next-word suggestions learn adjacent word pairs locally and accept
-  suggestions with Tab.
+- Optional next-word suggestions combine a generated Vietnamese starter list
+  with personal preferences; suggestions are looked up locally and accepted
+  with Tab.
 
 Examples: `laji` → `lại`, `khonog` → `không`, `luoiwf` → `lười`,
 `dduocwj` → `được`. Repeating a tone or shape key cancels it, e.g. `coss` →
@@ -56,19 +57,56 @@ with the GNOME input-source menu or `Super + Space`.
 
 Open the settings window from the app grid or run `goviet`.
 
-## Personal next-word suggestions
+## AI next-word suggestions
 
-Suggestions are enabled by default. To teach Gõ Việt a phrase, type it normally
-and finish the words with spaces. After it learns `phát triển`, typing `phát`
-again shows `triển` as a gray suggestion where the app supports inline preedit;
-other apps may show an IBus candidate popup. Press **Tab** to accept the
-suggestion and continue after a space. Typing another key leaves the text as-is
-and dismisses the suggestion.
+Local suggestions are enabled by default. A fresh install can create a general
+starter list of 1,000 Vietnamese word pairs using GPT-6 Luna. Configure the key
+with a hidden prompt (it is never echoed):
 
-The learned word pairs stay in the current user's Gõ Việt data directory. The
-engine does not learn in terminal, password, PIN, URL, email, phone, or numeric
-fields. Turn suggestions off or clear learned pairs in the Gõ Việt settings
-window.
+```sh
+goviet-ai configure
+```
+
+The command saves the key in `~/.config/goviet/.env` with mode `0600`, then asks
+whether to create the starter list. You can also run `goviet-ai seed --count 1000`
+later. The list is stored in the local learning database and is not
+regenerated on each launch.
+
+To let the AI refine your personal suggestions, open Gõ Việt and turn on
+**Học gợi ý bằng AI**. After completed-word input events, Gõ Việt collects
+repeated or Tab-accepted pairs locally. Once 20 eligible pair observations are
+queued, a background worker sends one batch with pair counts to GPT-6 Luna.
+There is no periodic timer and no request for each key or word; if you stop
+typing before the threshold, the data stays local. The API may discard unlikely
+or malformed pairs; accepted suggestions receive more weight. This setting is
+off until you enable it. Gõ Việt only looks up suggestions in the local database
+while typing, so it does not wait for an API response.
+
+To remove the saved API key, run `goviet-ai remove-key`. To inspect the local
+state without showing the key, run `goviet-ai status`. The current API pricing
+is listed on [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing).
+In the Gõ Việt window, choose **Xem cặp từ** to inspect pending pairs, the
+personal AI profile, the shared starter list, and the **Chi phí** tab. Gõ Việt
+records token usage and estimates cost for API calls made after this version;
+the total is broken down into seed generation and personal profile updates.
+The app displays estimates in VND using the Vietcombank selling rate of
+26,280 VND/USD from 04/12/2026; the card issuer's conversion may differ. See
+the [Vietcombank exchange-rate table](https://www.vietcombank.com.vn/KHCN/Cong-cu-tien-ich/Ty-gia).
+The estimate uses GPT-6 Luna standard rates from
+[OpenAI's pricing page](https://developers.openai.com/api/docs/pricing). For
+the exact billed amount, open [OpenAI Usage](https://platform.openai.com/usage).
+The earlier seed-generation calls did not save token usage, so Gõ Việt cannot
+reconstruct their exact cost.
+
+Press **Tab** to accept a suggestion. Typing another key leaves the text as-is
+and dismisses the suggestion. The seed list and learned preferences stay on
+this computer. The engine does not learn in terminal, password, PIN, URL, email,
+phone, or numeric fields. Turn suggestions off or clear learned data in the
+Gõ Việt settings window.
+
+The key can also be provided as `OPENAI_API_KEY` in the process environment.
+Never commit or share the key. The optional AI feature requires internet access
+and an OpenAI API account with billing enabled.
 
 If you cloned or downloaded the source archive manually, run `./install.sh`
 from its top-level directory instead.
@@ -126,6 +164,7 @@ Main files:
 
 - `vietkey/composer.py` — Telex composition rules
 - `vietkey/ibus_engine.py` — IBus and GNOME integration
+- `vietkey/ai.py` — GPT-6 Luna seed generation and batched profile filtering
 - `vietkey/settings.py` — saved user preferences
 - `vietkey/app.py` — GTK4 settings window
 
