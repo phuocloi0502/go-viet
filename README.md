@@ -13,6 +13,8 @@ IBus engine and includes a small GTK4 settings window. It does not use Fcitx.
 - Terminal fields identified by IBus are kept in English.
 - The engine updates text directly in clients that support IBus surrounding-text
   deletion. Other clients use IBus preedit composition.
+- Optional next-word suggestions learn adjacent word pairs locally and accept
+  suggestions with Tab.
 
 Examples: `laji` → `lại`, `khonog` → `không`, `luoiwf` → `lười`,
 `dduocwj` → `được`. Repeating a tone or shape key cancels it, e.g. `coss` →
@@ -53,6 +55,20 @@ Keyboard → Input Sources**, add **Vietnamese → Gõ Việt (Telex)**, and sel
 with the GNOME input-source menu or `Super + Space`.
 
 Open the settings window from the app grid or run `goviet`.
+
+## Personal next-word suggestions
+
+Suggestions are enabled by default. To teach Gõ Việt a phrase, type it normally
+and finish the words with spaces. After it learns `phát triển`, typing `phát`
+again shows `triển` as a gray suggestion where the app supports inline preedit;
+other apps may show an IBus candidate popup. Press **Tab** to accept the
+suggestion and continue after a space. Typing another key leaves the text as-is
+and dismisses the suggestion.
+
+The learned word pairs stay in the current user's Gõ Việt data directory. The
+engine does not learn in terminal, password, PIN, URL, email, phone, or numeric
+fields. Turn suggestions off or clear learned pairs in the Gõ Việt settings
+window.
 
 If you cloned or downloaded the source archive manually, run `./install.sh`
 from its top-level directory instead.

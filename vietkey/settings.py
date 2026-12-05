@@ -12,6 +12,7 @@ APP_ID = "goviet"
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
     "input_method": "telex",
+    "suggestions_enabled": True,
 }
 
 

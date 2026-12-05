@@ -19,6 +19,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, IBus
 
 from vietkey.composer import TelexComposer
+from vietkey.learning import LearnedWords, match_case, normalize_word
 from vietkey.settings import load_settings, save_settings
 
 
@@ -61,12 +62,18 @@ class GoVietEngine(IBus.Engine):
         kwargs.setdefault("has_focus_id", True)
         super().__init__(**kwargs)
         self.composer = TelexComposer()
+        self.learned_words = LearnedWords()
         self.settings = load_settings()
         self._input_purpose = IBus.InputPurpose.FREE_FORM
         self._client = ""
         self._terminal_input = False
         self._has_surrounding_text = False
+        self._supports_preedit = True
+        self._supports_lookup_table = False
+        self._lookup_visible = False
         self._live_preview = ""
+        self._last_committed_word: str | None = None
+        self._dismissed_suggestion_word: str | None = None
         self._key_event_count = 0
         _debug("engine-created")
 
@@ -81,10 +88,15 @@ class GoVietEngine(IBus.Engine):
             if terminal_input:
                 self.composer.clear()
                 self._live_preview = ""
+                self._last_committed_word = None
+                self._dismissed_suggestion_word = None
+                self._hide_lookup_table()
                 self.update_preedit_text(IBus.Text.new_from_string(""), 0, False)
         _debug(f"terminal-detection app={app_name or 'unknown'} terminal={terminal_input}")
 
     def do_focus_in_id(self, object_path: str, client: str) -> None:
+        if client != self._client:
+            self._last_committed_word = None
         self._client = client
         self.settings = load_settings()
         self._update_terminal_mode()
@@ -92,17 +104,35 @@ class GoVietEngine(IBus.Engine):
     def do_set_content_type(self, purpose: int, hints: int) -> None:
         self._input_purpose = purpose
         self.settings = load_settings()
+        if purpose in {
+            IBus.InputPurpose.PASSWORD,
+            IBus.InputPurpose.PIN,
+            IBus.InputPurpose.TERMINAL,
+            IBus.InputPurpose.URL,
+            IBus.InputPurpose.EMAIL,
+            IBus.InputPurpose.PHONE,
+            IBus.InputPurpose.DIGITS,
+            IBus.InputPurpose.NUMBER,
+            IBus.InputPurpose.DATE,
+            IBus.InputPurpose.TIME,
+            IBus.InputPurpose.DATETIME,
+        }:
+            self._last_committed_word = None
+            self._dismissed_suggestion_word = None
         self._update_terminal_mode()
 
     def do_set_capabilities(self, capabilities: int) -> None:
         has_surrounding_text = bool(
             capabilities & IBus.Capabilite.SURROUNDING_TEXT
         )
+        self._supports_preedit = bool(capabilities & IBus.Capabilite.PREEDIT_TEXT)
+        self._supports_lookup_table = bool(capabilities & IBus.Capabilite.LOOKUP_TABLE)
         if has_surrounding_text != self._has_surrounding_text:
             # A client changing its capabilities mid-word must not leave a
             # stale composer buffer that gets inserted a second time.
             self._commit_buffer()
             self._has_surrounding_text = has_surrounding_text
+        self._render()
         _debug(f"capabilities={capabilities}")
 
     def _preview(self) -> str:
@@ -110,15 +140,126 @@ class GoVietEngine(IBus.Engine):
 
     def _render(self) -> None:
         preview = self._preview()
-        text = IBus.Text.new_from_string(preview)
-        self.update_preedit_text(text, len(preview), bool(self.composer.raw))
+        suggestion = self._current_suggestion()
+        if self._has_surrounding_text:
+            preedit = f" {suggestion}" if suggestion and self._supports_preedit else ""
+            cursor = 0
+        else:
+            preedit = preview
+            cursor = len(preview)
+            if suggestion:
+                preedit += f" {suggestion}"
 
-    def _commit_buffer(self) -> None:
+        if preedit and (self._supports_preedit or not self._has_surrounding_text):
+            text = IBus.Text.new_from_string(preedit)
+            if suggestion:
+                attrs = IBus.AttrList.new()
+                start = len(preedit) - len(suggestion)
+                attrs.append(
+                    IBus.Attribute.new(
+                        IBus.AttrType.FOREGROUND,
+                        0x888888,
+                        start,
+                        len(preedit),
+                    )
+                )
+                attrs.append(
+                    IBus.Attribute.new(
+                        IBus.AttrType.UNDERLINE,
+                        IBus.AttrUnderline.NONE,
+                        start,
+                        len(preedit),
+                    )
+                )
+                text.set_attributes(attrs)
+            self.update_preedit_text(text, cursor, True)
+        else:
+            self.update_preedit_text(IBus.Text.new_from_string(""), 0, False)
+
+        if suggestion and not self._supports_preedit and self._supports_lookup_table:
+            table = IBus.LookupTable.new(5, 0, False, False)
+            table.append_candidate(IBus.Text.new_from_string(suggestion))
+            self.update_lookup_table(table, True)
+            self._lookup_visible = True
+        else:
+            self._hide_lookup_table()
+
+    def _hide_lookup_table(self) -> None:
+        if self._lookup_visible:
+            self.hide_lookup_table()
+            self._lookup_visible = False
+
+    def _learning_allowed(self) -> bool:
+        excluded_purposes = {
+            IBus.InputPurpose.PASSWORD,
+            IBus.InputPurpose.PIN,
+            IBus.InputPurpose.TERMINAL,
+            IBus.InputPurpose.URL,
+            IBus.InputPurpose.EMAIL,
+            IBus.InputPurpose.PHONE,
+            IBus.InputPurpose.DIGITS,
+            IBus.InputPurpose.NUMBER,
+            IBus.InputPurpose.DATE,
+            IBus.InputPurpose.TIME,
+            IBus.InputPurpose.DATETIME,
+        }
+        return (
+            self.settings.get("enabled", True)
+            and self.settings.get("suggestions_enabled", True)
+            and not self._terminal_input
+            and self._input_purpose not in excluded_purposes
+        )
+
+    def _current_suggestion(self) -> str | None:
+        if not self.composer.raw or not self._learning_allowed():
+            return None
+        word = self._preview().strip()
+        if not word or word == self._dismissed_suggestion_word:
+            return None
+        suggestion = self.learned_words.suggest(word)
+        return match_case(word, suggestion) if suggestion else None
+
+    def _learn_committed_word(self, word: str) -> None:
+        if not self._learning_allowed():
+            self._last_committed_word = None
+            return
+        normalized = normalize_word(word)
+        if not normalized or not normalized.isalpha():
+            return
+        if self._last_committed_word:
+            self.learned_words.record(self._last_committed_word, normalized)
+        self._last_committed_word = normalized
+
+    def _accept_suggestion(self, suggestion: str) -> bool:
+        word = self._preview().strip()
+        if not word:
+            return False
+
+        if self._live_preview:
+            accepted_text = f" {suggestion} "
+        else:
+            accepted_text = f"{word} {suggestion} "
+        self.commit_text(IBus.Text.new_from_string(accepted_text))
+        self._learn_committed_word(word)
+        if self._learning_allowed():
+            self.learned_words.record(word, suggestion)
+        self._last_committed_word = normalize_word(suggestion)
+        self.composer.clear()
+        self._live_preview = ""
+        self._dismissed_suggestion_word = None
+        self._render()
+        return True
+
+    def _commit_buffer(self, *, learn: bool = False) -> None:
+        word = self._preview().strip()
+        if learn and self.composer.raw:
+            self._learn_committed_word(word)
         if self.composer.raw and not self._live_preview:
             self.commit_text(IBus.Text.new_from_string(self._preview()))
         self.composer.clear()
         self._live_preview = ""
-        self.update_preedit_text(IBus.Text.new_from_string(""), 0, False)
+        self._dismissed_suggestion_word = None
+        self._render()
 
     def _replace_live_text(self) -> None:
         """Apply only the changed suffix of the live composition."""
@@ -134,7 +275,7 @@ class GoVietEngine(IBus.Engine):
         if replacement:
             self.commit_text(IBus.Text.new_from_string(replacement))
         self._live_preview = preview
-        self.update_preedit_text(IBus.Text.new_from_string(""), 0, False)
+        self._render()
 
     def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
         if state & IBus.ModifierType.RELEASE_MASK:
@@ -159,9 +300,18 @@ class GoVietEngine(IBus.Engine):
             | Gdk.ModifierType.ALT_MASK
             | Gdk.ModifierType.SUPER_MASK
         ):
+            self._hide_lookup_table()
             _debug("key-skipped modifier")
             return False
         _debug("key-event-unmodified")
+
+        if keyval == Gdk.KEY_Tab:
+            suggestion = self._current_suggestion()
+            if suggestion and self._accept_suggestion(suggestion):
+                return True
+            self._last_committed_word = None
+            self._commit_buffer()
+            return False
 
         if keyval == Gdk.KEY_BackSpace:
             if self.composer.raw:
@@ -173,6 +323,11 @@ class GoVietEngine(IBus.Engine):
                 return True
             return False
         if keyval == Gdk.KEY_Escape:
+            suggestion = self._current_suggestion()
+            if suggestion:
+                self._dismissed_suggestion_word = self._preview().strip()
+                self._render()
+                return True
             if self.composer.raw:
                 if self._live_preview:
                     self.delete_surrounding_text(-len(self._live_preview), len(self._live_preview))
@@ -182,7 +337,7 @@ class GoVietEngine(IBus.Engine):
                 return True
             return False
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Tab, Gdk.KEY_space):
-            self._commit_buffer()
+            self._commit_buffer(learn=True)
             return False
 
         try:
@@ -192,16 +347,20 @@ class GoVietEngine(IBus.Engine):
             raise
         _debug(f"keyval-decoded has-unicode={bool(codepoint)}")
         if not codepoint:
+            self._last_committed_word = None
             _debug("key-skipped no-unicode")
             self._commit_buffer()
             return False
         char = chr(codepoint)
         if not char.isprintable() or char.isspace() or not char.isalpha():
             _debug("key-skipped non-letter")
-            self._commit_buffer()
+            self._commit_buffer(learn=True)
+            if char in ".!?\n\r":
+                self._last_committed_word = None
             return False
 
         self.composer.insert(char)
+        self._dismissed_suggestion_word = None
         if self._has_surrounding_text:
             _debug("text-event handled as-live-replacement")
             self._replace_live_text()
@@ -212,10 +371,13 @@ class GoVietEngine(IBus.Engine):
 
     def do_focus_out(self) -> None:
         self._commit_buffer()
+        self._last_committed_word = None
 
     def do_reset(self) -> None:
         self.composer.clear()
         self._live_preview = ""
+        self._last_committed_word = None
+        self._dismissed_suggestion_word = None
         self._render()
 
 

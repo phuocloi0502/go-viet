@@ -15,13 +15,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vietkey import __version__
+from vietkey.learning import LearnedWords
 from vietkey.settings import load_settings, save_settings
 
 
 class GoVietWindow(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application) -> None:
         super().__init__(application=app, title="Gõ Việt")
-        self.set_default_size(520, 520)
+        self.set_default_size(520, 640)
         self.set_resizable(False)
         self.settings = load_settings()
         self._build()
@@ -100,6 +101,46 @@ class GoVietWindow(Gtk.ApplicationWindow):
         self.enabled_switch.connect("notify::active", self._on_enabled_changed)
         enabled_row.append(self.enabled_switch)
 
+        separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        separator.set_margin_start(16)
+        separator.set_margin_end(16)
+        panel.append(separator)
+
+        suggestions_row = self._row(
+            panel,
+            "Gợi ý từ tiếp theo",
+            "Tự học trên máy; nhấn Tab để nhận gợi ý",
+        )
+        self.suggestions_switch = Gtk.Switch()
+        self.suggestions_switch.set_valign(Gtk.Align.CENTER)
+        self.suggestions_switch.set_active(
+            self.settings.get("suggestions_enabled", True)
+        )
+        self.suggestions_switch.connect(
+            "notify::active", self._on_suggestions_changed
+        )
+        suggestions_row.append(self.suggestions_switch)
+
+        separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        separator.set_margin_start(16)
+        separator.set_margin_end(16)
+        panel.append(separator)
+
+        learning_row = self._row(
+            panel,
+            "Dữ liệu đã học",
+            "Lưu cục bộ trong tài khoản người dùng",
+        )
+        self.clear_learning_button = Gtk.Button(label="Xóa dữ liệu học")
+        self.clear_learning_button.set_valign(Gtk.Align.CENTER)
+        self.clear_learning_button.set_tooltip_text(
+            "Xóa các cặp từ đã học trên máy này."
+        )
+        self.clear_learning_button.connect(
+            "clicked", self._on_clear_learning_clicked
+        )
+        learning_row.append(self.clear_learning_button)
+
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         footer.set_margin_top(18)
         footer.set_margin_start(28)
@@ -153,6 +194,13 @@ class GoVietWindow(Gtk.ApplicationWindow):
     def _on_enabled_changed(self, switch: Gtk.Switch, _param: object) -> None:
         self.settings["enabled"] = switch.get_active()
         save_settings(self.settings)
+
+    def _on_suggestions_changed(self, switch: Gtk.Switch, _param: object) -> None:
+        self.settings["suggestions_enabled"] = switch.get_active()
+        save_settings(self.settings)
+
+    def _on_clear_learning_clicked(self, _button: Gtk.Button) -> None:
+        LearnedWords().clear()
 
 class GoVietApplication(Gtk.Application):
     def __init__(self) -> None:

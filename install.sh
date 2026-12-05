@@ -40,7 +40,7 @@ cat > "$IBUS_DIR/goviet.xml" <<EOF
   <name>vn.goviet.InputMethod</name>
   <description>Gõ Việt input method</description>
   <exec>$APP_DIR/run-engine</exec>
-  <version>0.1.6</version>
+  <version>0.2.0</version>
   <author>Gõ Việt</author>
   <license>MIT</license>
   <engines>
